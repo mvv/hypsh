@@ -1,6 +1,6 @@
 # Hypsh
 
-Like `ssh -D`, but with HTTP CONNECT instead of SOCKS and better reconnection behaviour.
+Like `ssh -D`, but with HTTP CONNECT support and better reconnection behaviour.
 
 ## Usage
 
@@ -8,8 +8,12 @@ Fill in a config file:
 
 ```yaml
 proxy:
-  listen: <IP>:<PORT>
+  http:
+    listen: <IP>:<PORT>
+  socks5:
+    listen: <IP>:<PORT>
   #connect_timeout: 10s
+  #request_timeout: 10s
   #buffer_size: 8K
 ssh:
   user: <USER>

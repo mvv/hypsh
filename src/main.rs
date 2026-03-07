@@ -6,7 +6,8 @@ mod connector;
 mod deserializers;
 mod inet_addr;
 mod once_waker;
-mod proxy;
+mod proxy_http;
+mod proxy_socks5;
 mod ssh_connector;
 
 use std::io::Write;
@@ -18,6 +19,7 @@ use std::time::Duration;
 
 use clap::{Parser, ValueEnum};
 use env_logger::WriteStyle;
+use futures::future::OptionFuture;
 use log::Level;
 use russh::keys::PrivateKey as SSHPrivateKey;
 use russh::keys::PublicKey as SSHPublicKey;
@@ -61,17 +63,25 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-  main_with_result().await.map(|_| ExitCode::SUCCESS).unwrap_or_else(|e| e)
+  main_with_result()
+    .await
+    .map(|_| ExitCode::SUCCESS)
+    .unwrap_or_else(|e| e)
 }
 
 async fn main_with_result() -> Result<(), ExitCode> {
   let args = Args::parse();
-  let config =
-    task::block_in_place(|| config::Config::read_from_file(&args.config_path.as_path())).map_err(|e| {
-      let path = args.config_path.as_path().to_string_lossy();
-      eprintln!("Failed to open config file `{path}': {e}");
-      ExitCode::from(3)
-    })?;
+  let config = task::block_in_place(|| config::Config::read_from_file(&args.config_path.as_path())).map_err(|e| {
+    let path = args.config_path.as_path().to_string_lossy();
+    eprintln!("Failed to open config file `{path}': {e}");
+    ExitCode::from(3)
+  })?;
+
+  if config.proxy.http.is_none() && config.proxy.socks5.is_none() {
+    eprintln!("No listening addresses configured");
+    return Err(ExitCode::from(3));
+  }
+
   let ssh_client_key = task::block_in_place(|| SSHPrivateKey::read_openssh_file(config.ssh.identity_file.as_path()))
     .map_err(|e| {
       let path = config.ssh.identity_file.as_path().to_string_lossy();
@@ -92,13 +102,28 @@ async fn main_with_result() -> Result<(), ExitCode> {
     ExitCode::from(3)
   })?;
 
-  let listener = net::TcpListener::bind(config.proxy.listen_addr)
-    .await
-    .map_err(|e| {
-      let addr = &config.proxy.listen_addr;
-      eprintln!("Failed to bind HTTP proxy to {addr}: {e}");
-      ExitCode::from(4)
-    })?;
+  let http_listener = match config.proxy.http {
+    Some(http_config) => net::TcpListener::bind(http_config.listen_addr)
+      .await
+      .map(Some)
+      .map_err(|e| {
+        let addr = &http_config.listen_addr;
+        eprintln!("Failed to bind HTTP proxy to {addr}: {e}");
+        ExitCode::from(4)
+      })?,
+    None => None,
+  };
+  let socks5_listener = match config.proxy.socks5 {
+    Some(socks5_config) => net::TcpListener::bind(socks5_config.listen_addr)
+      .await
+      .map(Some)
+      .map_err(|e| {
+        let addr = &socks5_config.listen_addr;
+        eprintln!("Failed to bind SOCKS5 proxy to {addr}: {e}");
+        ExitCode::from(4)
+      })?,
+    None => None,
+  };
 
   let mut logger_builder = env_logger::builder();
   logger_builder.filter_level(log::LevelFilter::Info).parse_default_env();
@@ -138,11 +163,27 @@ async fn main_with_result() -> Result<(), ExitCode> {
     keepalive_threshold: ssh_keepalive_config.threshold,
   };
   let connector = Arc::new(ssh_connector::Connector::new(ssh_config).await);
-
-  let proxy_config = proxy::Config {
-    connect_timeout: config.proxy.connect_timeout.unwrap_or(Duration::from_secs(10)),
-    buffer_size: config.proxy.buffer_size.unwrap_or(8192),
+  let connect_timeout = config.proxy.connect_timeout.unwrap_or(Duration::from_secs(10));
+  let request_timeout = config.proxy.request_timeout.unwrap_or(Duration::from_secs(10));
+  let buffer_size = config.proxy.buffer_size.unwrap_or(8192);
+  let http_future = OptionFuture::from(http_listener.map(|listener| {
+    let proxy_config = proxy_http::Config {
+      connect_timeout: connect_timeout,
+      buffer_size: buffer_size,
+    };
+    proxy_http::serve_requests(listener, proxy_config, connector.clone())
+  }));
+  let socks5_future = OptionFuture::from(socks5_listener.map(|listener| {
+    let proxy_config = proxy_socks5::Config {
+      connect_timeout: connect_timeout,
+      request_timeout: request_timeout,
+      buffer_size: buffer_size,
+    };
+    proxy_socks5::serve_requests(listener, proxy_config, connector.clone())
+  }));
+  tokio::select! {
+    Some(_) = http_future => (),
+    Some(_) = socks5_future => (),
   };
-  proxy::serve_requests(listener, proxy_config, connector).await;
   Ok(())
 }

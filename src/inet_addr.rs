@@ -40,6 +40,15 @@ impl FromStr for HostAddr {
   }
 }
 
+impl From<IpAddr> for HostAddr {
+  fn from(value: IpAddr) -> Self {
+    match value {
+      IpAddr::V4(addr) => HostAddr::V4(addr),
+      IpAddr::V6(addr) => HostAddr::V6(addr),
+    }
+  }
+}
+
 impl<'de> Deserialize<'de> for HostAddr {
   fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
     if deserializer.is_human_readable() {

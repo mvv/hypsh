@@ -101,10 +101,10 @@ impl<'de> Deserialize<'de> for ConfigBytes {
   }
 }
 
-fn deserialize_proxy_connect_timeout<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Duration>, D::Error> {
+fn deserialize_proxy_timeout<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Duration>, D::Error> {
   match Option::<ConfigDuration>::deserialize(deserializer)? {
     Some(value) if value.value.is_zero() => Err(D::Error::custom("Zero timeout")),
-    Some(value) if value.value > Duration::from_mins(15) => Err(D::Error::custom("Connection timeout >15m")),
+    Some(value) if value.value > Duration::from_mins(15) => Err(D::Error::custom("Timeout >15m")),
     Some(value) => Ok(Some(value.value)),
     None => Ok(None),
   }
@@ -120,11 +120,25 @@ fn deserialize_proxy_buffer_size<'de, D: Deserializer<'de>>(deserializer: D) -> 
 }
 
 #[derive(Deserialize)]
-pub struct ProxyConfig {
+pub struct HttpProxyConfig {
   #[serde(rename = "listen")]
   pub listen_addr: SocketAddr,
-  #[serde(default, deserialize_with = "deserialize_proxy_connect_timeout")]
+}
+
+#[derive(Deserialize)]
+pub struct Socks5ProxyConfig {
+  #[serde(rename = "listen")]
+  pub listen_addr: SocketAddr,
+}
+
+#[derive(Deserialize)]
+pub struct ProxyConfig {
+  pub http: Option<HttpProxyConfig>,
+  pub socks5: Option<Socks5ProxyConfig>,
+  #[serde(default, deserialize_with = "deserialize_proxy_timeout")]
   pub connect_timeout: Option<Duration>,
+  #[serde(default, deserialize_with = "deserialize_proxy_timeout")]
+  pub request_timeout: Option<Duration>,
   #[serde(default, deserialize_with = "deserialize_proxy_buffer_size")]
   pub buffer_size: Option<usize>,
 }
